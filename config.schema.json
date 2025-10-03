@@ -1,0 +1,274 @@
+{
+  "$defs": {
+    "ASRConfig": {
+      "properties": {
+        "model_path": {
+          "description": "Path to Whisper model or model name",
+          "title": "Model Path",
+          "type": "string"
+        },
+        "compute_type": {
+          "description": "Compute type for CTranslate2",
+          "title": "Compute Type",
+          "type": "string"
+        },
+        "device": {
+          "description": "Device: auto/cpu/cuda",
+          "title": "Device",
+          "type": "string"
+        },
+        "language": {
+          "description": "Language code or 'auto'",
+          "title": "Language",
+          "type": "string"
+        },
+        "beam_size": {
+          "description": "Beam size for decoding",
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Beam Size",
+          "type": "integer"
+        },
+        "no_speech_threshold": {
+          "description": "No speech threshold",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "No Speech Threshold",
+          "type": "number"
+        },
+        "temperature": {
+          "description": "Sampling temperature",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "vad_filter": {
+          "default": false,
+          "description": "Use internal VAD filter",
+          "title": "Vad Filter",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model_path",
+        "compute_type",
+        "device",
+        "language",
+        "beam_size",
+        "no_speech_threshold",
+        "temperature"
+      ],
+      "title": "ASRConfig",
+      "type": "object"
+    },
+    "AudioConfig": {
+      "properties": {
+        "working_sr": {
+          "description": "Working sample rate",
+          "exclusiveMinimum": 0,
+          "title": "Working Sr",
+          "type": "integer"
+        },
+        "export_sr": {
+          "description": "Export sample rate",
+          "exclusiveMinimum": 0,
+          "title": "Export Sr",
+          "type": "integer"
+        },
+        "pad_ms": {
+          "description": "Padding in ms for export",
+          "minimum": 0,
+          "title": "Pad Ms",
+          "type": "integer"
+        },
+        "peak_headroom_db": {
+          "description": "Peak headroom in dB",
+          "exclusiveMinimum": 0.0,
+          "title": "Peak Headroom Db",
+          "type": "number"
+        }
+      },
+      "required": [
+        "working_sr",
+        "export_sr",
+        "pad_ms",
+        "peak_headroom_db"
+      ],
+      "title": "AudioConfig",
+      "type": "object"
+    },
+    "PunctConfig": {
+      "properties": {
+        "enabled": {
+          "description": "Enable punctuation restoration",
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "title": "PunctConfig",
+      "type": "object"
+    },
+    "RuntimeConfig": {
+      "properties": {
+        "threads": {
+          "description": "Number of CPU threads",
+          "exclusiveMinimum": 0,
+          "maximum": 64,
+          "title": "Threads",
+          "type": "integer"
+        },
+        "checkpoint_every": {
+          "description": "Checkpoint frequency (sentences)",
+          "exclusiveMinimum": 0,
+          "title": "Checkpoint Every",
+          "type": "integer"
+        },
+        "resume": {
+          "description": "Enable resume capability",
+          "title": "Resume",
+          "type": "boolean"
+        },
+        "out_dir": {
+          "description": "Output directory",
+          "title": "Out Dir",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threads",
+        "checkpoint_every",
+        "resume",
+        "out_dir"
+      ],
+      "title": "RuntimeConfig",
+      "type": "object"
+    },
+    "SegmentConfig": {
+      "properties": {
+        "gap_s": {
+          "description": "Gap threshold in seconds",
+          "minimum": 0.0,
+          "title": "Gap S",
+          "type": "number"
+        },
+        "min_dur_s": {
+          "description": "Minimum duration in seconds",
+          "exclusiveMinimum": 0.0,
+          "title": "Min Dur S",
+          "type": "number"
+        },
+        "max_dur_s": {
+          "description": "Maximum duration in seconds",
+          "exclusiveMinimum": 0.0,
+          "title": "Max Dur S",
+          "type": "number"
+        },
+        "min_chars": {
+          "description": "Minimum character count",
+          "exclusiveMinimum": 0,
+          "title": "Min Chars",
+          "type": "integer"
+        },
+        "max_chars": {
+          "description": "Maximum character count",
+          "exclusiveMinimum": 0,
+          "title": "Max Chars",
+          "type": "integer"
+        },
+        "punctuation_regex": {
+          "description": "Regex pattern for punctuation",
+          "title": "Punctuation Regex",
+          "type": "string"
+        }
+      },
+      "required": [
+        "gap_s",
+        "min_dur_s",
+        "max_dur_s",
+        "min_chars",
+        "max_chars",
+        "punctuation_regex"
+      ],
+      "title": "SegmentConfig",
+      "type": "object"
+    },
+    "VADConfig": {
+      "properties": {
+        "threshold": {
+          "description": "VAD threshold",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
+        },
+        "min_speech_ms": {
+          "description": "Minimum speech duration in ms",
+          "exclusiveMinimum": 0,
+          "title": "Min Speech Ms",
+          "type": "integer"
+        },
+        "min_silence_ms": {
+          "description": "Minimum silence duration in ms",
+          "exclusiveMinimum": 0,
+          "title": "Min Silence Ms",
+          "type": "integer"
+        },
+        "pad_ms": {
+          "description": "Padding in ms",
+          "minimum": 0,
+          "title": "Pad Ms",
+          "type": "integer"
+        },
+        "max_chunk_s": {
+          "description": "Maximum chunk size in seconds",
+          "exclusiveMinimum": 0.0,
+          "title": "Max Chunk S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "threshold",
+        "min_speech_ms",
+        "min_silence_ms",
+        "pad_ms",
+        "max_chunk_s"
+      ],
+      "title": "VADConfig",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "asr": {
+      "$ref": "#/$defs/ASRConfig"
+    },
+    "vad": {
+      "$ref": "#/$defs/VADConfig"
+    },
+    "segment": {
+      "$ref": "#/$defs/SegmentConfig"
+    },
+    "audio": {
+      "$ref": "#/$defs/AudioConfig"
+    },
+    "punctuation": {
+      "$ref": "#/$defs/PunctConfig"
+    },
+    "runtime": {
+      "$ref": "#/$defs/RuntimeConfig"
+    }
+  },
+  "required": [
+    "asr",
+    "vad",
+    "segment",
+    "audio",
+    "punctuation",
+    "runtime"
+  ],
+  "title": "AppConfig",
+  "type": "object"
+}
