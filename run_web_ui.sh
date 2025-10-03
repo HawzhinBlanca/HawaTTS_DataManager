@@ -28,5 +28,5 @@ echo ""
 echo "Press Ctrl+C to stop the server"
 echo ""
 
-# Run the FastAPI server
-python3 -m uvicorn app.web_api:app --host 0.0.0.0 --port 8000 --reload
+# Run the FastAPI server (127.0.0.1 for single-user security)
+python3 -m uvicorn app.web_api:app --host 127.0.0.1 --port 8000 --reload
