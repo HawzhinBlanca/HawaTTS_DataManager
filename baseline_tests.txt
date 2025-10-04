@@ -1,0 +1,35 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.5, pytest-8.4.2, pluggy-1.6.0 -- /Users/hawzhin/HawaTTS_DataManagar/.venv/bin/python3
+cachedir: .pytest_cache
+rootdir: /Users/hawzhin/HawaTTS_DataManagar
+configfile: pytest.ini
+testpaths: tests
+plugins: mock-3.15.1, anyio-4.11.0, cov-7.0.0
+collecting ... collected 14 items
+
+tests/unit/test_audio_io.py::TestAudioIO::test_peak_normalize PASSED     [  7%]
+tests/unit/test_audio_io.py::TestAudioIO::test_peak_normalize_silent PASSED [ 14%]
+tests/unit/test_audio_io.py::TestAudioIO::test_slice_seconds_basic PASSED [ 21%]
+tests/unit/test_audio_io.py::TestAudioIO::test_slice_seconds_with_padding PASSED [ 28%]
+tests/unit/test_audio_io.py::TestAudioIO::test_slice_seconds_boundary_clamp PASSED [ 35%]
+tests/unit/test_audio_io.py::TestAudioIO::test_save_and_load_clip PASSED [ 42%]
+tests/unit/test_config.py::TestConfiguration::test_asr_config_validation PASSED [ 50%]
+tests/unit/test_config.py::TestConfiguration::test_asr_invalid_compute_type PASSED [ 57%]
+tests/unit/test_config.py::TestConfiguration::test_vad_threshold_range PASSED [ 64%]
+tests/unit/test_config.py::TestConfiguration::test_segment_duration_validation PASSED [ 71%]
+tests/unit/test_config.py::TestConfiguration::test_load_config_from_yaml PASSED [ 78%]
+tests/unit/test_segment.py::TestSegmentation::test_group_adjacent_basic PASSED [ 85%]
+tests/unit/test_segment.py::TestSegmentation::test_tail_merging PASSED   [ 92%]
+tests/unit/test_segment.py::TestSegmentation::test_duration_filtering PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/unit/test_audio_io.py::TestAudioIO::test_save_and_load_clip
+  /Users/hawzhin/HawaTTS_DataManagar/.venv/lib/python3.11/site-packages/torchaudio/_backend/utils.py:337: UserWarning: In 2.9, this function's implementation will be changed to use torchaudio.save_with_torchcodec` under the hood. Some parameters like format, encoding, bits_per_sample, buffer_size, and ``backend`` will be ignored. We recommend that you port your code to rely directly on TorchCodec's encoder instead: https://docs.pytorch.org/torchcodec/stable/generated/torchcodec.encoders.AudioEncoder
+    warnings.warn(
+
+tests/unit/test_audio_io.py::TestAudioIO::test_save_and_load_clip
+  /Users/hawzhin/HawaTTS_DataManagar/.venv/lib/python3.11/site-packages/torchaudio/_backend/utils.py:213: UserWarning: In 2.9, this function's implementation will be changed to use torchaudio.load_with_torchcodec` under the hood. Some parameters like ``normalize``, ``format``, ``buffer_size``, and ``backend`` will be ignored. We recommend that you port your code to rely directly on TorchCodec's decoder instead: https://docs.pytorch.org/torchcodec/stable/generated/torchcodec.decoders.AudioDecoder.html#torchcodec.decoders.AudioDecoder.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 14 passed, 2 warnings in 0.79s ========================

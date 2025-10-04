@@ -30,7 +30,7 @@ audio:
   peak_headroom_db: 1.0
 
 punctuation:
-  enabled: true
+  enabled: false  # Disabled - model will auto-download on first use if enabled
 
 runtime:
   threads: 8

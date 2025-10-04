@@ -1,7 +1,8 @@
-from fastapi import FastAPI, UploadFile, File, WebSocket, WebSocketDisconnect, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, WebSocket, WebSocketDisconnect, BackgroundTasks, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from pathlib import Path
 import shutil
 import uuid
@@ -17,14 +18,61 @@ from .__version__ import __version__
 
 app = FastAPI(title="HawaTTS Dataset Builder", version=__version__)
 
-# CORS middleware
+# CORS middleware - SECURITY: Restrict to specific origins in production
+import os
+ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000").split(",")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,  # Whitelist only - no wildcards in production
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"],  # Only needed methods
+    allow_headers=["Content-Type", "Authorization"],  # Only needed headers
 )
+
+# Security headers middleware
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Add security headers to all responses"""
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+
+        # Content Security Policy - Restrict resource loading
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline'; "  # Allow inline scripts for our UI
+            "style-src 'self' 'unsafe-inline'; "   # Allow inline styles for glassmorphism
+            "img-src 'self' data:; "
+            "font-src 'self'; "
+            "connect-src 'self' ws://localhost:* ws://127.0.0.1:*; "  # WebSocket
+            "frame-ancestors 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'"
+        )
+
+        # Prevent clickjacking
+        response.headers["X-Frame-Options"] = "DENY"
+
+        # Prevent MIME type sniffing
+        response.headers["X-Content-Type-Options"] = "nosniff"
+
+        # Control referrer information
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+        # XSS protection (legacy, but still useful)
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+
+        # Permissions Policy - Disable unnecessary features
+        response.headers["Permissions-Policy"] = (
+            "geolocation=(), "
+            "microphone=(), "
+            "camera=(), "
+            "payment=(), "
+            "usb=()"
+        )
+
+        return response
+
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Global state
 active_jobs: Dict[str, dict] = {}
@@ -123,25 +171,64 @@ async def health():
 
 @app.post("/api/upload")
 async def upload_audio(file: UploadFile = File(...)):
-    """Upload audio file"""
+    """Upload audio file with security validation"""
+    import os
+    import re
+
     # Generate unique job ID
     job_id = str(uuid.uuid4())
 
-    # Save uploaded file
-    file_path = UPLOAD_DIR / f"{job_id}_{file.filename}"
+    # SECURITY: Sanitize filename to prevent path traversal
+    # Remove directory components and dangerous characters
+    safe_filename = os.path.basename(file.filename)
+    safe_filename = re.sub(r'[^a-zA-Z0-9._-]', '_', safe_filename)
+
+    # Validate file extension
+    ALLOWED_EXTENSIONS = {'.wav', '.mp3', '.m4a', '.flac', '.ogg'}
+    file_ext = os.path.splitext(safe_filename)[1].lower()
+    if file_ext not in ALLOWED_EXTENSIONS:
+        return JSONResponse(
+            {"error": f"Invalid file type. Allowed: {', '.join(ALLOWED_EXTENSIONS)}"},
+            status_code=400
+        )
+
+    # Validate file size (max 500MB)
+    MAX_SIZE = 500 * 1024 * 1024
+    file_size = 0
+    file_content = bytearray()
+
+    while chunk := await file.read(8192):
+        file_size += len(chunk)
+        if file_size > MAX_SIZE:
+            return JSONResponse(
+                {"error": f"File too large. Maximum size: 500MB"},
+                status_code=413
+            )
+        file_content.extend(chunk)
+
+    # Save uploaded file with sanitized name
+    file_path = UPLOAD_DIR / f"{job_id}_{safe_filename}"
+
+    # SECURITY: Verify path is within UPLOAD_DIR (prevent traversal)
+    if not file_path.resolve().is_relative_to(UPLOAD_DIR.resolve()):
+        return JSONResponse(
+            {"error": "Invalid file path"},
+            status_code=400
+        )
+
     with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+        buffer.write(file_content)
 
     # Create job record
     active_jobs[job_id] = {
         "id": job_id,
-        "filename": file.filename,
+        "filename": safe_filename,
         "file_path": str(file_path),
         "status": "uploaded",
         "created_at": datetime.now().isoformat()
     }
 
-    return {"job_id": job_id, "filename": file.filename}
+    return {"job_id": job_id, "filename": safe_filename}
 
 @app.post("/api/jobs/{job_id}/start")
 async def start_job(job_id: str, background_tasks: BackgroundTasks):

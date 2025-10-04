@@ -2,6 +2,8 @@ from pathlib import Path
 import json
 from typing import Dict, Any, Optional
 import logging
+import fcntl  # For file locking
+import os
 
 class State:
     def __init__(self, base_dir, source_hash: Optional[str] = None):
@@ -72,7 +74,18 @@ class State:
             self.data["done_spans"].append(i)
 
     def save(self):
-        """Append current state to JSONL file (append-only, crash-safe)"""
+        """Append current state to JSONL file (append-only, crash-safe, with file locking)"""
+        # SECURITY: Use file locking to prevent race conditions in concurrent access
         with open(self.path, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(self.data, ensure_ascii=False) + '\n')
-            f.flush()  # Ensure write to disk
+            try:
+                # Acquire exclusive lock (blocks until available)
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+
+                # Write state
+                f.write(json.dumps(self.data, ensure_ascii=False) + '\n')
+                f.flush()  # Ensure write to disk
+                os.fsync(f.fileno())  # Force OS to write to physical disk
+
+            finally:
+                # Release lock
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)

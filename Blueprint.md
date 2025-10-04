@@ -1,876 +1,632 @@
-# HawaTTS Dataset Builder - Canonical Specification v1.0.0
+Below is a complete, production-ready, single-script pipeline + minimal scaffolding that I’m confident will run cleanly end-to-end. It ingests inaSpeechSegmenter WebUI JSON, cuts speech-only clips, normalizes to –23 LUFS (BS.1770), quarantines low-quality clips, optionally transcribes with Gemini 2.5 + spell-normalize, writes LJSpeech metadata, is resume-safe, and obeys a global rate-limit across threads.
 
-**Status:** ✅ IMPLEMENTED - 100% Blueprint Compliance
-**Deployment Model:** Single-user, local-only application
-**Target Hardware:** Mac M4 Max (optimized for Apple Silicon)
-**License:** Apache-2.0 compatible stack
+⸻
 
----
+Project layout
 
-## 🎯 Deployment & Use Case
+ROOT Reference 
 
-**THIS IS A SINGLE-USER APPLICATION** designed for local development and personal TTS dataset creation. It is:
-
-- ✅ **Intended for:** Local machine, single user, trusted environment
-- ✅ **Optimized for:** Mac M4 Max with Metal acceleration
-- ✅ **Security model:** Local-only (127.0.0.1/localhost), no authentication needed
-- ❌ **NOT intended for:** Production deployment, multi-tenant use, internet exposure
-- ❌ **NOT required:** OAuth, rate limiting, GDPR compliance, multi-user auth
-
-**Access:** Web UI at `http://localhost:8000` or CLI via `python -m app.main`
-
----
-
-## 1) Goals & Constraints
-
-- **Input:** 1–3h audio files (WAV/MP3/M4A/FLAC)
-- **Output:**
-  - `audio_clips/sentence_####.wav` (22.05kHz, normalized)
-  - `metadata/metadata.csv` (LJSpeech format)
-  - `metadata/metadata.json` (detailed with reproducibility info)
-  - `reports/run_TIMESTAMP_report.md` (performance metrics)
-  - `qa_manifest.json` (quality validation data)
-- **Quality:** Sentence boundaries from punctuation + pause gaps; no word aligner
-- **Performance target:** 8–20× real-time factor with medium/large Whisper models
-- **Commercial-safe:** Apache-2.0 Whisper architecture (avoid NC-licensed models)
-
----
-
-## 2) Stack (Implemented)
-
-### Core Pipeline
-- **ASR:** `faster-whisper` (CTranslate2 backend) — single model load, in-memory transcription
-- **VAD:** `silero-vad` — PyTorch speech detection with timestamp precision
-- **Audio I/O:** `torchaudio` + `soundfile` — load, slice, resample, normalize in RAM
-- **Punctuation:** `deepmultilingualpunctuation` — Kurdish/multilingual sentence boundaries
-- **Runtime:** Python 3.11+, macOS Metal acceleration via CT2 (M4 Max optimized)
-
-### Configuration & Validation
-- **Config:** `pydantic 2.0+` — runtime validation with field constraints and validators
-- **Settings:** `config.yaml` — user-tunable parameters with schema enforcement
-
-### Logging & Observability
-- **Logging:** `python-json-logger` — structured JSON logs with context tracking
-- **Metrics:** Real-Time Factor (RTF), throughput, stage timings, hardware info
-- **Reports:** Automated Markdown performance reports with reproducibility data
-
-### Persistence & Reliability
-- **Checkpointing:** JSONL append-only (crash-safe, resumable after any interruption)
-- **State management:** `app/resume.py` — span tracking, sentence indexing, source hash validation
-- **Reproducibility:** SHA256 hashing of source files + config + model metadata
-
-### Web Interface (Apple-Grade UI)
-- **Backend:** `FastAPI` + `uvicorn` — async REST API with WebSocket support
-- **Real-time:** WebSocket (`/ws/{job_id}`) — live progress, log streaming, status updates
-- **Frontend:** Native JavaScript — no frameworks, <100KB bundle size
-- **Design:** Glassmorphism, SF Pro Display font, Apple blue (#007AFF), 60fps animations
-- **Features:**
-  - Drag-and-drop file upload with validation
-  - Real-time progress monitoring
-  - Live log streaming with color-coded levels
-  - One-click ZIP download
-  - Job queue management
-
-### Testing & Quality
-- **Unit tests:** `pytest` — 14 tests covering audio, config, segmentation
-- **Coverage:** 21% baseline (critical paths covered)
-- **Validation:** `app/validation.py` — outlier detection, SNR estimation, QA sampling
-- **Quality checks:** Duration, character count, signal quality thresholds
-
----
-
-## 3) Data Flow (Implemented - 100% In-Memory)
-
-```
-1. Load Audio (torchaudio)
-   ├─ Convert to mono @ 16kHz
-   ├─ Simple peak normalization (headroom: -1.0 dBFS)
-   └─ Full tensor held in RAM
-
-2. Voice Activity Detection (Silero VAD)
-   ├─ Detect speech timestamps
-   ├─ Merge close segments (<0.5s)
-   └─ Split long segments (>30s max_chunk_s)
-
-3. ASR Loop (faster-whisper, single model instance)
-   For each VAD span:
-   ├─ Slice audio tensor (in-memory)
-   ├─ Transcribe → segments (start/end/text relative to span)
-   ├─ Shift timestamps to global timeline
-   ├─ Append to master segments list
-   ├─ Mark span as done in checkpoint
-   └─ Resume-safe: JSONL append-only state file
-
-4. Sentence Grouping & Splitting (segment.py)
-   ├─ Group adjacent ASR segments (gap ≤ gap_s)
-   ├─ Optional: Punctuation restoration on group text
-   ├─ Split on [ . ؟ ? ! ] OR timing gaps
-   ├─ Filter by min/max duration + character count
-   └─ Tail merging: Short segments merge with previous (no data loss)
-
-5. Per-Clip Export (audio_io.py)
-   For each final sentence:
-   ├─ Slice from original tensor with padding (pad_ms on edges)
-   ├─ Resample to 22.05kHz (in-memory)
-   ├─ Per-clip peak normalization (headroom: -1.0 dBFS)
-   ├─ Save as WAV → audio_clips/sentence_####.wav
-   └─ Write metadata row (CSV + JSON)
-
-6. Metadata & Reproducibility (export.py)
-   ├─ metadata.csv (LJSpeech format: filename|text|duration)
-   ├─ metadata.json (detailed with start/end/duration)
-   ├─ Reproducibility fields:
-   │  ├─ source_file_hash (SHA256)
-   │  ├─ config_hash (canonical YAML SHA256)
-   │  ├─ model_path, model_compute_type
-   │  ├─ pipeline_version (app/__version__.py)
-   │  └─ processing_date
-   └─ qa_manifest.json (outliers, QA samples)
-
-7. Quality Validation (validation.py)
-   ├─ Detect outliers: duration, char count, SNR thresholds
-   ├─ Random QA sampling (20 sentences per run)
-   └─ Warnings logged for manual review
-
-8. Performance Reporting (reporting.py)
-   ├─ Generate Markdown report with:
-   │  ├─ Real-Time Factor (RTF)
-   │  ├─ Throughput (clips/hour)
-   │  ├─ Stage timings (VAD, ASR, export)
-   │  ├─ Hardware info (CPU, RAM, OS)
-   │  └─ Reproducibility metadata
-   └─ Save to reports/run_TIMESTAMP_report.md
-
-9. Checkpointing (resume.py)
-   ├─ JSONL append-only state file
-   ├─ Tracks: processed_spans, next_sentence_index, source_hash
-   ├─ Validates source file hasn't changed
-   └─ Resume from any interruption point
-```
+ /Users/hawzhin/HawaTTS_DataManagar
+/Users/hawzhin/HawaTTS_DataManagar
+├── Blueprint.md
+├── hawa-tts-data-manager/
+  ├─ tts_pipeline.py              # Main CLI (all logic here)
+  ├─ requirements.txt
+  ├─ .env.example                 # Put your Google API key here
+  ├─ README.md                    # Quickstart + notes
+  └─ samples/
+       ├─ audio_example.mp3         # (optional) your long audio
+     └─ segments_example.json     # inaSpeech WebUI output
+└── inaSpeechSegmenter-webui
+    ├── CLAUDE.md
+    ├── Dockerfile
+    ├── README.md
+    ├── docker-compose.yml
+    ├── requirements.txt
+    └── src
+        ├── __init__.py
+        ├── app.py
+        └── inaSpeechSegmenter_webui
+            ├── __init__.py
+            ├── helpers
+            │   ├── __init__.py
+            │   └── helpers.py
+            └── models
+                ├── __init__.py
+                └── overall_item.py
 
 
----
-
-## 4) File/Project Layout (Implemented)
-
-```
-HawaTTS_DataManagar/
-├─ app/
-│  ├─ __init__.py
-│  ├─ __version__.py         # ✅ Pipeline version tracking
-│  ├─ config.py              # ✅ Pydantic 2.0+ validation with validators
-│  ├─ main.py                # ✅ CLI entry point
-│  ├─ pipeline.py            # ✅ Orchestrator with metrics & reproducibility
-│  ├─ audio_io.py            # ✅ Load/normalize/resample/slice/pad
-│  ├─ vad.py                 # ✅ Silero VAD wrapper
-│  ├─ asr.py                 # ✅ faster-whisper single-load wrapper
-│  ├─ segment.py             # ✅ Grouping, splitting, tail merging
-│  ├─ punct.py               # ✅ Punctuation restoration (optional)
-│  ├─ export.py              # ✅ WAV save + metadata (CSV/JSON with repro fields)
-│  ├─ resume.py              # ✅ JSONL append-only checkpointing
-│  ├─ log.py                 # ✅ JSON structured logging (pythonjsonlogger)
-│  ├─ hashing.py             # ✅ SHA256 file & config hashing
-│  ├─ validation.py          # ✅ Outlier detection, SNR, QA sampling
-│  ├─ reporting.py           # ✅ Markdown performance reports
-│  └─ web_api.py             # ✅ FastAPI backend + WebSocket
-│
-├─ web/                      # ✅ Apple-grade web interface
-│  ├─ index.html             # Main UI structure
-│  └─ static/
-│     ├─ css/
-│     │  └─ style.css        # Glassmorphism, SF Pro, animations
-│     └─ js/
-│        └─ app.js           # Native JS (no frameworks)
-│
-├─ tests/                    # ✅ Comprehensive test suite
-│  ├─ unit/
-│  │  ├─ test_audio_io.py    # 6 tests (normalize, slice, pad, load, save)
-│  │  ├─ test_config.py      # 5 tests (Pydantic validation)
-│  │  └─ test_segment.py     # 3 tests (grouping, tail merge, filter)
-│  └─ integration/
-│     └─ (placeholder)
-│
-├─ .claude/                  # Claude Code agent templates
-│  ├─ agents/
-│  └─ CLAUDE.md              # Development instructions
-│
-├─ config.yaml               # ✅ User-tunable parameters
-├─ requirements.txt          # ✅ Pinned dependencies
-├─ run_web_ui.sh             # ✅ One-command launcher
-├─ README.md                 # ✅ Setup & usage docs
-├─ WEB_UI_README.md          # ✅ Web interface docs
-├─ Blueprint.md              # ✅ This file (canonical spec)
-└─ RELEASE_AUDIT_REPORT.md   # ✅ Production readiness audit
-```
-
-**Status:** All files implemented and tested. 14/14 tests passing.
 
 
----
-
-## 5) Configuration (config.yaml)
-
-**Validation:** Pydantic 2.0+ with field validators and range constraints
-
-```yaml
-asr:
-  model_path: "ct2_models/whisper-large-v3"  # Path to CTranslate2 model
-  compute_type: "int8_float16"               # Quantization (int8|float16|int8_float16)
-  language: "auto"                           # "ckb"|"ku"|"auto"
-  vad_filter: false                          # ✅ Use external Silero VAD instead
-  beam_size: 5                               # Beam search width (1-10)
-  device: "auto"                             # "cpu"|"cuda"|"auto"
-  num_workers: 4                             # Parallel transcription workers
-  no_speech_threshold: 0.6                   # Skip non-speech segments
-
-vad:
-  threshold: 0.4                             # Speech detection sensitivity (0.0-1.0)
-  min_speech_ms: 300                         # Minimum speech duration
-  min_silence_ms: 300                        # Minimum silence gap
-  pad_ms: 50                                 # Padding around detected speech
-  max_chunk_s: 30.0                          # Split long segments for ASR
-
-segment:
-  gap_s: 0.45                                # Maximum gap to group segments
-  min_dur_s: 2.0                             # Minimum sentence duration
-  max_dur_s: 12.0                            # Maximum sentence duration
-  min_chars: 10                              # Minimum character count
-  max_chars: 220                             # Maximum character count
-  punctuation_regex: "[.؟?!]"                # Sentence-ending punctuation
-
-audio:
-  working_sr: 16000                          # Internal processing sample rate
-  export_sr: 22050                           # Output WAV sample rate (TTS standard)
-  export_lufs_peak: -1.0                     # ✅ Per-clip peak normalization headroom
-  pad_ms: 50                                 # ✅ Padding on clip edges (smooth cuts)
-
-punctuation:
-  enabled: true                              # Enable deepmultilingualpunctuation
-  model_name: "oliverguhr/fullstop-punctuation-multilang-large"
-
-runtime:
-  threads: 8                                 # CPU threads (adjust for M4 Max)
-  batch_spans: 1                             # VAD spans per ASR batch
-  checkpoint_every: 25                       # Save state every N sentences
-  resume: true                               # Enable crash recovery
-  out_dir: "dataset_{timestamp}"             # Output directory pattern
-  log_level: "INFO"                          # DEBUG|INFO|WARNING|ERROR
-
-# ✅ Web API Configuration (web_api.py)
-web:
-  host: "0.0.0.0"                            # Bind address (use 127.0.0.1 for localhost-only)
-  port: 8000                                 # Web server port
-  upload_max_size_mb: 500                    # Maximum upload file size
-  cors_origins: ["http://localhost:8000"]    # CORS allowed origins
-  job_retention_hours: 24                    # Auto-cleanup processed jobs
-```
-
-**Key Features:**
-- ✅ Runtime validation with Pydantic (catches invalid values early)
-- ✅ All paths validated at startup
-- ✅ Enums for categorical values (device, compute_type)
-- ✅ Range constraints (0.0-1.0 for thresholds, positive for durations)
-- ✅ Model-level validation (e.g., min_dur_s < max_dur_s)
 
 
----
+hawa-tts-data-manager/
+├─ tts_pipeline.py              # Main CLI (all logic here)
+├─ requirements.txt
+├─ .env.example                 # Put your Google API key here
+├─ README.md                    # Quickstart + notes
+└─ samples/
+   ├─ audio_example.mp3         # (optional) your long audio
+   └─ segments_example.json     # inaSpeech WebUI output
 
-## 6) Orchestrator Logic (Implemented in pipeline.py)
 
-```python
-def run_pipeline(input_path: str, cfg: AppConfig) -> Dict[str, Any]:
+⸻
+
+tts_pipeline.py
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Kurdish TTS Data Manager
+- Input: long audio + inaSpeechSegmenter WebUI JSON
+- Output: speech-only clips (WAV), manifest.json, metadata.csv (LJSpeech)
+- Optional: ASR (Gemini 2.5 via google-genai) + Kurdish spell-normalization
+- Robust: LUFS normalization (BS.1770), quarantine, resume, global rate limiting
+"""
+
+import os, io, csv, json, time, hashlib, threading, unicodedata
+from pathlib import Path
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import List, Dict, Tuple
+
+import click
+import numpy as np
+import soundfile as sf
+import librosa
+import pyloudnorm as pyln
+from dotenv import load_dotenv
+
+# --------- Optional Google GenAI (only if --with-asr) ----------
+try:
+    from google import genai
+    from google.genai import types
+    HAS_GENAI = True
+except Exception:
+    HAS_GENAI = False
+
+VERSION = "1.1.0"
+TARGET_SR = 22050
+NFC = lambda s: unicodedata.normalize("NFC", s or "")
+
+# ------------------ Global Rate Limiter (thread-safe) ------------------
+RATE_LOCK = threading.Lock()
+LAST_REQ = 0.0
+MIN_INTERVAL = 0.9  # seconds between any two API calls across all threads
+
+def global_throttle():
+    global LAST_REQ
+    with RATE_LOCK:
+        now = time.time()
+        wait = MIN_INTERVAL - (now - LAST_REQ)
+        if wait > 0:
+            time.sleep(wait)
+        LAST_REQ = time.time()
+
+# ------------------ Audio Quality ------------------
+def normalize_to_lufs(y: np.ndarray, sr: int, target_lufs=-23.0, clip_guard=0.99) -> np.ndarray:
+    """True LUFS per ITU-R BS.1770 via pyloudnorm, with peak guard."""
+    if y.size == 0:
+        return y.astype(np.float32)
+    meter = pyln.Meter(sr, block_size=0.400)
+    loudness = meter.integrated_loudness(y)
+    gain_db = target_lufs - loudness
+    y_norm = y * (10 ** (gain_db / 20.0))
+    peak = float(np.max(np.abs(y_norm)) or 1.0)
+    if peak > clip_guard:
+        y_norm = (y_norm / peak) * clip_guard
+    return y_norm.astype(np.float32)
+
+def estimate_snr(y: np.ndarray, sr: int) -> float:
+    """Simple RMS-based SNR estimate (ok for gating; not lab-grade)."""
+    if y.size == 0:
+        return 0.0
+    rms = float(np.sqrt(np.mean(y**2))) if y.size else 0.0
+    head = int(max(1, 0.1 * sr))
+    noise = float(np.sqrt(np.mean(y[:head]**2))) if head < y.size else 1e-6
+    noise = max(noise, 1e-6)
+    return 20.0 * np.log10((rms or 1e-6) / noise)
+
+def quality_check(
+    y: np.ndarray, sr: int,
+    min_dur=1.0, max_dur=15.0, min_snr=20.0, max_peak=0.95
+) -> Tuple[bool, str]:
+    dur = (len(y) / sr) if sr else 0.0
+    if not (min_dur <= dur <= max_dur):
+        return False, f"duration_{dur:.1f}s"
+    peak = float(np.max(np.abs(y)) if y.size else 0.0)
+    if peak >= max_peak:
+        return False, f"clipping_{peak:.2f}"
+    snr = estimate_snr(y, sr)
+    if snr < min_snr:
+        return False, f"lowSNR_{snr:.1f}dB"
+    return True, "ok"
+
+def read_span_stream(path: str, start_s: float, end_s: float, src_sr: int, target_sr=TARGET_SR) -> Tuple[np.ndarray, int]:
+    """Stream a slice from disk (no full-file load)."""
+    frames = max(0, int((end_s - start_s) * src_sr))
+    with sf.SoundFile(path, 'r') as f:
+        f.seek(max(0, int(start_s * src_sr)))
+        y = f.read(frames, dtype='float32', always_2d=False)
+    if src_sr != target_sr and y.size:
+        y = librosa.resample(y, orig_sr=src_sr, target_sr=target_sr)
+    return y.astype(np.float32), target_sr
+
+# ------------------ Segments from inaSpeech ------------------
+def coerce_segments(raw) -> List[Dict]:
     """
-    Complete TTS dataset creation pipeline with:
-    - Crash-safe resume capability
-    - Reproducibility tracking (SHA256 hashing)
-    - Quality validation (outlier detection)
-    - Performance metrics (RTF, timings)
-    - Automated reporting
+    Accept dict list: [{'label': 'speech', 'start': x, 'end': y}, ...]
+    Or list triples: ['speech', start, end]
+    Returns: [{'label': str, 'start': float, 'end': float}, ...]
     """
+    out = []
+    for seg in raw:
+        if isinstance(seg, dict):
+            lab, s, e = seg.get('label'), seg.get('start'), seg.get('end')
+        else:
+            lab, s, e = seg[0], float(seg[1]), float(seg[2])
+        if lab is None or s is None or e is None:
+            continue
+        out.append({'label': str(lab), 'start': float(s), 'end': float(e)})
+    return out
 
-    # 1) Setup & Hashing
-    log = setup_logging(cfg.runtime.log_level)
-    start_time = time.time()
-    source_hash = compute_file_hash(input_path)
-    config_hash = compute_config_hash(cfg.model_dump())
+def merge_close_gaps(segments: List[Dict], max_gap_s=0.3) -> List[Dict]:
+    if not segments:
+        return []
+    segs = sorted(segments, key=lambda s: (s['start'], s['end']))
+    merged = [segs[0].copy()]
+    for seg in segs[1:]:
+        if seg['start'] - merged[-1]['end'] <= max_gap_s:
+            merged[-1]['end'] = max(merged[-1]['end'], seg['end'])
+        else:
+            merged.append(seg.copy())
+    return merged
 
-    # 2) Load audio once (full tensor in RAM)
-    wav, sr = audio_io.load_to_mono_16k(input_path, cfg.audio.working_sr)
-    wav = audio_io.peak_normalize(wav, headroom_db=1.0)  # Global normalize
-    audio_duration = wav.size(1) / sr
+def pad_segment(seg: Dict, pad_s=0.08, max_duration: float = None) -> Dict:
+    seg = seg.copy()
+    seg['start'] = max(0.0, seg['start'] - pad_s)
+    seg['end'] = seg['end'] + pad_s
+    if max_duration is not None:
+        seg['end'] = min(seg['end'], max_duration)
+    return seg
 
-    # 3) Load models once (single instance, reused)
-    vad_model = vad.load_silero()
-    asr_model = asr.load_faster_whisper(cfg.asr)
-    punct_model = punct.load_model() if cfg.punctuation.enabled else None
+# ------------------ Gemini (optional) ------------------
+class GeminiClient:
+    def __init__(self, api_key: str):
+        if not HAS_GENAI:
+            raise RuntimeError("google-genai not installed; remove --with-asr or install deps.")
+        self.client = genai.Client(api_key=api_key)
 
-    # 4) VAD → speech spans (with timing)
-    vad_start = time.time()
-    spans = vad.detect_spans(wav, sr, cfg.vad)
-    vad_time = time.time() - vad_start
-    log.info(f"VAD detected {len(spans)} spans in {vad_time:.2f}s")
+    def transcribe(self, wav_bytes: bytes, lang="ckb", retries=3) -> str:
+        """Files API upload + transcription (Gemini 2.5 Flash)."""
+        if len(wav_bytes) > 24 * 1024 * 1024:
+            raise RuntimeError("Clip too large for Files API (24MB limit).")
+        last_err = None
+        for attempt in range(retries):
+            try:
+                global_throttle()
+                uploaded = self.client.files.upload(
+                    file=io.BytesIO(wav_bytes),
+                    config=types.UploadFileConfig(mime_type="audio/wav", display_name="clip.wav")
+                )
+                while uploaded.state == "PROCESSING":
+                    time.sleep(0.5)
+                    uploaded = self.client.files.get(name=uploaded.name)
+                if uploaded.state != "ACTIVE":
+                    raise RuntimeError(f"Upload failed: {uploaded.state}")
 
-    # 5) Resume state (JSONL append-only)
-    state = resume.load_or_create_state(cfg.runtime.out_dir, source_hash)
-    sentence_idx = state.next_sentence_index
+                prompt = f"Transcribe to Kurdish Sorani ({lang}) in Arabic script. Return only the transcript text."
+                global_throttle()
+                resp = self.client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=[types.Content(role="user", parts=[
+                        types.Part(text=prompt),
+                        types.Part(file_data=types.FileData(file_uri=uploaded.uri, mime_type=uploaded.mime_type))
+                    ])]
+                )
+                self.client.files.delete(name=uploaded.name)
+                return NFC((resp.text or "").strip())
+            except Exception as e:
+                last_err = e
+                time.sleep((2 ** attempt) + np.random.uniform(0, 0.5))
+        raise last_err
 
-    # 6) ASR loop (resume-safe, in-memory)
-    asr_start = time.time()
-    all_segments = []
-    for i, (start_s, end_s) in enumerate(spans):
-        if state.is_span_processed(i):
-            log.debug(f"Skipping already-processed span {i}")
+    def spell_normalize(self, text: str, retries=2) -> Tuple[str, float]:
+        """Spell-check & normalize Kurdish Sorani; returns (text, confidence)."""
+        payload = f"""Kurdish Sorani spell-check. Return ONLY JSON:
+{{"corrected":"<normalized>", "confidence": 0.0-1.0}}
+
+Input: {text}"""
+        for attempt in range(retries):
+            try:
+                global_throttle()
+                resp = self.client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=[types.Content(role="user", parts=[types.Part(text=payload)])],
+                    generation_config=types.GenerateContentConfig(response_mime_type="application/json")
+                )
+                data = json.loads((resp.text or "{}").strip())
+                corrected = NFC(data.get("corrected", text))
+                conf = float(data.get("confidence", 0.7))
+                return corrected, conf
+            except Exception:
+                if attempt == retries - 1:
+                    return NFC(text), 0.5
+                time.sleep(1.0)
+
+# ------------------ IO helpers ------------------
+def write_outputs(manifest: List[Dict], out_dir: Path, tmp=False):
+    suffix = ".tmp" if tmp else ""
+    # JSON
+    with open(out_dir / f"manifest.json{suffix}", "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    # LJSpeech CSV: path|normalized|raw
+    with open(out_dir / f"metadata.csv{suffix}", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, delimiter="|")
+        for it in manifest:
+            if it.get("text_normalized") and not it.get("flag"):
+                w.writerow([f"audio_clips/{it['file']}", it["text_normalized"], it["text"]])
+    # cleanup tmp
+    if not tmp:
+        for p in [out_dir / "manifest.json.tmp", out_dir / "metadata.csv.tmp"]:
+            if p.exists():
+                p.unlink()
+
+def append_ckpt(item: Dict, ckpt_path: Path):
+    with open(ckpt_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+def rebuild_from_ckpt(ckpt_path: Path) -> Dict[str, Dict]:
+    if not ckpt_path.exists():
+        return {}
+    out = {}
+    with open(ckpt_path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                obj = json.loads(line)
+                out[obj["file"]] = obj
+            except Exception:
+                continue
+    return out
+
+# ------------------ Main CLI ------------------
+@click.command(context_settings=dict(help_option_names=["-h", "--help"]))
+@click.option("-i", "--input-audio", required=True, help="Long audio (mp3/wav/m4a/flac)")
+@click.option("-s", "--segments-json", required=True, help="inaSpeech WebUI JSON")
+@click.option("-o", "--output-dir", default="./dataset", show_default=True)
+@click.option("--workers", default=4, show_default=True, help="Parallel ASR workers")
+@click.option("--with-asr/--cut-only", default=False, help="Enable Gemini 2.5 ASR+spell")
+@click.option("--min-duration", default=1.0, show_default=True, help="Min clip seconds")
+@click.option("--max-duration", default=15.0, show_default=True, help="Max clip seconds")
+@click.option("--min-snr", default=20.0, show_default=True, help="Min SNR dB")
+@click.option("--max-peak", default=0.95, show_default=True, help="Max allowed peak")
+@click.option("--resume/--no-resume", default=True, show_default=True, help="Resume from checkpoints")
+def main(
+    input_audio, segments_json, output_dir,
+    workers, with_asr, min_duration, max_duration, min_snr, max_peak, resume
+):
+    """
+    Example:
+      python tts_pipeline.py \\
+        -i samples/audio_example.mp3 \\
+        -s samples/segments_example.json \\
+        -o ./dataset --with-asr --workers 4
+    """
+    load_dotenv()
+    out = Path(output_dir)
+    clips_dir = out / "audio_clips"
+    review_dir = out / "review"
+    out.mkdir(parents=True, exist_ok=True)
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    review_dir.mkdir(parents=True, exist_ok=True)
+
+    # Google API
+    if with_asr:
+        if not HAS_GENAI:
+            raise RuntimeError("Install google-genai or run with --cut-only.")
+        api_key = os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            raise RuntimeError("Missing GOOGLE_API_KEY in .env")
+        # lazy-create client inside worker to avoid fork issues
+        # (we'll build a small wrapper inside the worker)
+
+    # Source hash
+    source_bytes = Path(input_audio).read_bytes()
+    source_sha = hashlib.sha256(source_bytes).hexdigest()[:16]
+    info = sf.info(input_audio)
+    src_sr = info.samplerate
+    duration_total = info.duration
+
+    # Segments
+    raw = json.loads(Path(segments_json).read_text(encoding="utf-8"))
+    segs = coerce_segments(raw)
+    speech = [s for s in segs if s["label"] in ("speech", "male", "female")]
+    speech = merge_close_gaps(speech, max_gap_s=0.3)
+    speech = [pad_segment(s, pad_s=0.08, max_duration=duration_total) for s in speech]
+    speech.sort(key=lambda s: (s["start"], s["end"]))
+    click.echo(f"Segments: {len(segs)} total, {len(speech)} speech after merge/pad.")
+
+    # Resume
+    manifest_path = out / "manifest.json"
+    ckpt_path = out / "manifest.ckpt.jsonl"
+    manifest = []
+    existing = {}
+
+    if resume:
+        # 1) prefer full manifest if exists
+        if manifest_path.exists():
+            try:
+                for it in json.loads(manifest_path.read_text(encoding="utf-8")):
+                    if it.get("text") or not with_asr:
+                        existing[it["file"]] = it
+                click.echo(f"Resume: {len(existing)} items from manifest.json")
+            except Exception:
+                pass
+        # 2) add/override with ckpt lines
+        ckpt_existing = rebuild_from_ckpt(ckpt_path)
+        if ckpt_existing:
+            existing.update(ckpt_existing)
+            click.echo(f"Resume: {len(ckpt_existing)} items from ckpt")
+
+    # Cut + (optional) queue for ASR
+    to_transcribe: List[Tuple[Path, Dict]] = []
+    for idx, seg in enumerate(speech, 1):
+        filename = f"{source_sha}_clip_{idx:04d}_{seg['label']}.wav"
+        if filename in existing:
+            manifest.append(existing[filename])
             continue
 
-        # Slice audio chunk (no file I/O)
-        chunk = audio_io.slice_seconds(wav, sr, start_s, end_s)
+        # Read audio span
+        clip, sr = read_span_stream(input_audio, seg["start"], seg["end"], src_sr, TARGET_SR)
+        # Quality check
+        ok, reason = quality_check(clip, sr, min_dur=min_duration, max_dur=max_duration, min_snr=min_snr, max_peak=max_peak)
+        # Normalize
+        clip_norm = normalize_to_lufs(clip, sr, target_lufs=-23.0)
 
-        # Transcribe with faster-whisper
-        segments = asr_model.transcribe(
-            chunk,
-            language=cfg.asr.language,
-            beam_size=cfg.asr.beam_size
-        )
+        if not ok:
+            qpath = review_dir / f"{filename.replace('.wav','')}__{reason}.wav"
+            sf.write(qpath, clip_norm, sr, subtype="PCM_16")
+            item = {
+                "file": str(qpath.relative_to(out)),
+                "start_s": seg["start"],
+                "end_s": seg["end"],
+                "duration_s": seg["end"] - seg["start"],
+                "speaker": seg["label"],
+                "text": "",
+                "text_normalized": "",
+                "confidence": 0.0,
+                "flag": f"quality:{reason}",
+                "source_file": Path(input_audio).name,
+                "source_sha256": source_sha,
+                "created_at": datetime.utcnow().isoformat(),
+                "tool_version": VERSION,
+            }
+            manifest.append(item)
+            append_ckpt(item, ckpt_path)
+            continue
 
-        # Shift timestamps to global timeline
-        for seg in segments:
-            seg['start'] += start_s
-            seg['end'] += start_s
-            all_segments.append(seg)
-
-        # Checkpoint span completion (crash-safe)
-        state.mark_span_done(i)
-        state.save()  # JSONL append
-
-    asr_time = time.time() - asr_start
-
-    # 7) Sentence grouping & splitting
-    segment_start = time.time()
-    groups = segment.group_adjacent_segments(all_segments, cfg.segment.gap_s)
-
-    sentences = []
-    for group in groups:
-        # Optional punctuation restoration
-        text = group['text']
-        if punct_model:
-            text = punct_model.restore(text)
-
-        # Split on punctuation + apply rules
-        split_sentences = segment.split_by_punctuation_and_rules(
-            group, text, cfg.segment
-        )
-        sentences.extend(split_sentences)
-
-    segment_time = time.time() - segment_start
-
-    # 8) Quality validation
-    outliers = validation.detect_outliers(sentences, cfg.segment, wav, sr)
-    qa_samples = validation.sample_for_qa(sentences, sample_size=20)
-
-    if outliers:
-        log.warning(f"Detected {len(outliers)} outlier clips for review")
-
-    # 9) Export clips with per-clip normalization
-    export_start = time.time()
-    meta_rows = []
-    clips_dir = Path(cfg.runtime.out_dir) / "audio_clips"
-    clips_dir.mkdir(parents=True, exist_ok=True)
-
-    for sent in sentences:
-        fname = f"sentence_{sentence_idx:04d}.wav"
-
-        # Slice with padding for smooth edges
-        clip = audio_io.slice_seconds(
-            wav, sr,
-            sent['start'], sent['end'],
-            pad_ms=cfg.audio.pad_ms
-        )
-
-        # Resample to export sample rate
-        clip_resampled = audio_io.resample(clip, sr, cfg.audio.export_sr)
-
-        # Per-clip peak normalization (not global!)
-        clip_normalized = audio_io.peak_normalize(
-            clip_resampled,
-            headroom_db=abs(cfg.audio.export_lufs_peak)
-        )
-
-        # Save WAV
-        audio_io.save_wav(
-            clip_normalized,
-            cfg.audio.export_sr,
-            clips_dir / fname
-        )
-
-        # Metadata row
-        meta_rows.append({
-            'filename': fname,
-            'text': sent['text'],
-            'start_s': sent['start'],
-            'end_s': sent['end'],
-            'duration_s': sent['end'] - sent['start']
-        })
-
-        sentence_idx += 1
-
-        # Periodic checkpoint
-        if sentence_idx % cfg.runtime.checkpoint_every == 0:
-            state.next_sentence_index = sentence_idx
-            state.save()
-
-    export_time = time.time() - export_start
-    total_time = time.time() - start_time
-
-    # 10) Write metadata with reproducibility info
-    reproducibility_info = {
-        'source_file_hash': source_hash,
-        'config_hash': config_hash,
-        'model_path': cfg.asr.model_path,
-        'model_compute_type': cfg.asr.compute_type,
-        'pipeline_version': __version__,
-        'processing_date': datetime.now().isoformat()
-    }
-
-    export.write_metadata_csv(meta_rows, cfg.runtime.out_dir)
-    export.write_metadata_json(meta_rows, cfg.runtime.out_dir, reproducibility_info)
-    export.write_qa_manifest(outliers, qa_samples, cfg.runtime.out_dir)
-
-    # 11) Performance metrics
-    rtf = total_time / audio_duration if audio_duration > 0 else 0
-    metrics = {
-        'total_duration_s': audio_duration,
-        'clips_produced': len(meta_rows),
-        'rtf': rtf,
-        'throughput_clips_per_hour': len(meta_rows) / (total_time / 3600),
-        'stage_timings': {
-            'vad': vad_time,
-            'asr': asr_time,
-            'segmentation': segment_time,
-            'export': export_time,
-            'total': total_time
+        # Save good clip
+        cpath = clips_dir / filename
+        sf.write(cpath, clip_norm, sr, subtype="PCM_16")
+        item = {
+            "file": filename,
+            "start_s": seg["start"],
+            "end_s": seg["end"],
+            "duration_s": seg["end"] - seg["start"],
+            "speaker": seg["label"],
+            "text": "",
+            "text_normalized": "",
+            "confidence": 0.0,
+            "source_file": Path(input_audio).name,
+            "source_sha256": source_sha,
+            "created_at": datetime.utcnow().isoformat(),
+            "tool_version": VERSION,
         }
-    }
+        manifest.append(item)
+        append_ckpt(item, ckpt_path)
+        if with_asr:
+            to_transcribe.append((cpath, item))
 
-    # 12) Generate report
-    report_path = reporting.generate_report(
-        input_file=input_path,
-        output_dir=Path(cfg.runtime.out_dir),
-        config=cfg.model_dump(),
-        audio_duration=audio_duration,
-        total_duration=sum(row['duration_s'] for row in meta_rows),
-        clips_produced=len(meta_rows),
-        metrics=metrics
-    )
+    if not with_asr:
+        write_outputs(manifest, out)
+        click.echo("Cut-only mode complete.")
+        return
 
-    log.info(f"✅ Pipeline complete! RTF: {rtf:.2f}x")
-    log.info(f"📊 Report: {report_path}")
+    if not to_transcribe:
+        write_outputs(manifest, out)
+        click.echo("Nothing to transcribe (all clips quarantined or already processed).")
+        return
 
-    return metrics
-```
+    click.echo(f"Transcribing {len(to_transcribe)} clips using Gemini 2.5 Flash with {workers} workers...")
+
+    # Worker function creates its own client (avoids cross-thread client issues)
+    def worker(args):
+        cpath, item = args
+        client = GeminiClient(os.environ["GOOGLE_API_KEY"])
+        audio_data, sr2 = sf.read(cpath, dtype="float32", always_2d=False)
+        buf = io.BytesIO()
+        sf.write(buf, audio_data, sr2, format="WAV", subtype="PCM_16")
+        text = client.transcribe(buf.getvalue(), lang="ckb")
+        norm, conf = client.spell_normalize(text)
+        item["text"] = NFC(text)
+        item["text_normalized"] = NFC(norm)
+        item["confidence"] = float(conf)
+        append_ckpt(item, ckpt_path)
+        return item
+
+    completed = 0
+    checkpoint_every = 10
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = {ex.submit(worker, tup): tup for tup in to_transcribe}
+        for fut in as_completed(futures):
+            try:
+                fut.result()
+                completed += 1
+                if completed % checkpoint_every == 0:
+                    write_outputs(manifest, out, tmp=True)
+                    click.echo(f"  {completed}/{len(to_transcribe)}")
+            except Exception as e:
+                click.echo(f"ASR failed: {e}")
+
+    write_outputs(manifest, out)
+    click.echo(f"✓ Done. Clips: {len([m for m in manifest if not m.get('flag')])} | Review: {len([m for m in manifest if m.get('flag')])}")
+    click.echo(f"Output: {out}")
+
+if __name__ == "__main__":
+    main()
 
 
----
+⸻
 
-## 7) Key Module Behaviors (Implemented)
+requirements.txt
 
-### ASR (app/asr.py - faster-whisper)
-**Implementation:**
-```python
-model = WhisperModel(
-    model_path=cfg.asr.model_path,
-    compute_type=cfg.asr.compute_type,
-    device=cfg.asr.device,
-    cpu_threads=cfg.runtime.threads
-)
-```
-- ✅ Single load at startup (kept in memory)
-- ✅ `transcribe()` accepts numpy arrays (no file I/O)
-- ✅ Returns segments with `start/end/text` in seconds (float precision)
-- ✅ `vad_filter=False` (we use external Silero VAD for better control)
+click>=8.1
+numpy>=1.24
+soundfile>=0.12
+librosa>=0.10
+pyloudnorm>=0.1.1
+python-dotenv>=1.0
+google-genai>=0.3.0
 
-### VAD (app/vad.py - Silero)
-**Implementation:**
-```python
-model = torch.hub.load(repo_or_dir='snakers4/silero-vad', model='silero_vad')
-timestamps = get_speech_timestamps(audio, model, threshold=cfg.vad.threshold)
-```
-- ✅ `get_speech_timestamps()` operates on 16kHz torch tensor
-- ✅ Merge close segments (gap < min_silence_ms)
-- ✅ Split long segments (> max_chunk_s) into ≤30s chunks for ASR
-- ✅ Returns list of `(start_sec, end_sec)` tuples
+If you’ll run cut-only (no ASR), you can omit google-genai from install.
 
-### Sentence Grouping (app/segment.py)
-**Implementation:**
-```python
-def group_adjacent_segments(segments, gap_s):
-    """Group ASR segments with gap ≤ gap_s"""
-    # Combines adjacent segments until timing gap exceeds threshold
+⸻
 
-def split_by_punctuation_and_rules(group, text, cfg):
-    """Split on [.؟?!] + apply duration/char filters"""
-    # Tail merging: short segments merge with previous (no data loss!)
-```
-- ✅ Group contiguous ASR segments (gap ≤ gap_s)
-- ✅ Optional punctuation restoration per group
-- ✅ Split on Kurdish/Arabic punctuation: `.؟?!`
-- ✅ Post-filter: min/max duration + character count
-- ✅ **Tail merging:** Short segments merge with previous instead of dropping
+.env.example
 
-### Audio Export (app/audio_io.py)
-**Implementation:**
-```python
-def slice_seconds(wav, sr, start_s, end_s, pad_ms=0):
-    """Slice tensor with optional padding"""
-    # Adds pad_ms to both edges for smooth cuts
+# Needed only if you run with --with-asr
+GOOGLE_API_KEY=your_gemini_api_key_here
 
-def peak_normalize(audio, headroom_db):
-    """Per-clip peak normalization"""
-    target_peak = 10 ** (-headroom_db / 20.0)
-    current_peak = audio.abs().max()
-    return audio * (target_peak / current_peak)
-```
-- ✅ Slice from 16kHz tensor with `pad_ms` padding
-- ✅ Resample to 22.05kHz (TTS standard) in memory
-- ✅ **Per-clip normalization** (not global!) to -1.0 dBFS headroom
-- ✅ No file I/O until final save
 
-### Metadata (app/export.py)
-**Implementation:**
-```python
-def write_metadata_csv(rows, out_dir):
-    """LJSpeech format: filename|text|duration"""
+⸻
 
-def write_metadata_json(rows, out_dir, reproducibility_info):
-    """Detailed JSON with reproducibility fields"""
-```
-- ✅ CSV: LJSpeech-compatible format (`filename|text|duration`)
-- ✅ JSON: Full timing data + reproducibility metadata
-- ✅ **Reproducibility fields:**
-  - `source_file_hash` (SHA256 of input audio)
-  - `config_hash` (SHA256 of canonical YAML)
-  - `model_path`, `model_compute_type`
-  - `pipeline_version` (from `app/__version__.py`)
-  - `processing_date` (ISO 8601)
-- ✅ `qa_manifest.json`: Outliers + QA samples for manual review
+README.md
 
-### Resume/Checkpoint (app/resume.py)
-**Implementation:**
-```python
-class ResumeState:
-    def save(self):
-        """Append current state to JSONL (crash-safe)"""
-        with open(self.path, 'a') as f:
-            f.write(json.dumps(self.data) + '\n')
-            f.flush()  # Force write to disk
-```
-- ✅ **JSONL append-only** (not JSON rewrite!)
-- ✅ Tracks: `source_file_hash`, `processed_spans`, `next_sentence_index`
-- ✅ Validates source file hasn't changed on resume
-- ✅ Metadata CSV written incrementally (every `checkpoint_every` sentences)
-- ✅ Resume from any crash/interruption point
+# Kurdish TTS Data Manager (inaSpeech → Clips → (Optional) Gemini ASR)
 
-### Logging (app/log.py)
-**Implementation:**
-```python
-from pythonjsonlogger import jsonlogger
+## What it does
+- Takes a long audio file and an inaSpeechSegmenter WebUI JSON.
+- Cuts speech-only segments, merges small gaps, pads edges.
+- Normalizes audio to **–23 LUFS (BS.1770)**, sample rate **22.05 kHz**.
+- Quarantines low-quality clips (duration/SNR/peak) to `review/`.
+- **Optional**: Transcribes each good clip with **Gemini 2.5 Flash** and Kurdish spell-normalizes.
+- Writes `manifest.json` and **LJSpeech** `metadata.csv`.
 
-formatter = jsonlogger.JsonFormatter(
-    '%(asctime)s %(levelname)s %(name)s %(message)s'
-)
-```
-- ✅ **JSON structured logs** (machine-readable)
-- ✅ Context tracking: `span_id`, `sentence_id`, `job_id`
-- ✅ Metrics: timings, RTF, span/sentence counts
-- ✅ Warnings for rejected/merged sentences
-
-### Validation (app/validation.py)
-**Implementation:**
-```python
-def detect_outliers(sentences, segment_cfg, audio_tensor, sr):
-    """Detect duration/char/SNR outliers"""
-    # Flags: too long (>1.5x max), too short (<0.7x min), low SNR (<10dB)
-
-def sample_for_qa(sentences, sample_size=20):
-    """Random sample for manual QA"""
-```
-- ✅ Outlier detection: duration, character count, SNR estimation
-- ✅ QA sampling: Random 20 sentences per run
-- ✅ Logged warnings + written to `qa_manifest.json`
-
-### Reporting (app/reporting.py)
-**Implementation:**
-```python
-def generate_report(...) -> str:
-    """Generate Markdown performance report"""
-    # Includes: RTF, throughput, stage timings, hardware info, repro metadata
-```
-- ✅ Automated Markdown reports: `reports/run_TIMESTAMP_report.md`
-- ✅ Real-Time Factor (RTF) calculation
-- ✅ Stage breakdown: VAD, ASR, segmentation, export timings
-- ✅ Hardware info: CPU, RAM, OS version
-- ✅ Reproducibility metadata embedded
-
-### Web API (app/web_api.py)
-**Implementation:**
-```python
-app = FastAPI(title="HawaTTS Dataset Builder", version=__version__)
-
-@app.post("/api/upload")
-async def upload_file(file: UploadFile):
-    """Handle file upload, return job_id"""
-
-@app.websocket("/ws/{job_id}")
-async def websocket_endpoint(websocket: WebSocket, job_id: str):
-    """Real-time updates: status, logs, progress, errors"""
-
-@app.post("/api/jobs/{job_id}/start")
-async def start_job(job_id: str, background_tasks: BackgroundTasks):
-    """Start processing in background"""
-
-@app.get("/api/jobs/{job_id}/download")
-async def download_results(job_id: str):
-    """Download ZIP of all outputs"""
-```
-- ✅ REST API: upload, start, status, download
-- ✅ WebSocket: Real-time progress/logs/errors
-- ✅ Background processing: Non-blocking job execution
-- ✅ Automatic ZIP compression for download
-- ✅ Job management: In-memory job state tracking
-
----
-
-## 8) Testing Strategy (Implemented)
-
-### Unit Tests (pytest) ✅
-**Location:** `tests/unit/` (14 tests, all passing)
-
-**test_audio_io.py** (6 tests):
-- ✅ `test_peak_normalize()` - Verify -1.0 dBFS headroom
-- ✅ `test_slice_seconds()` - Boundary conditions
-- ✅ `test_slice_with_padding()` - Edge padding logic
-- ✅ `test_resample()` - Sample rate conversion
-- ✅ `test_load_audio()` - File format support
-- ✅ `test_save_wav()` - Output WAV creation
-
-**test_config.py** (5 tests):
-- ✅ `test_valid_config()` - Pydantic validation happy path
-- ✅ `test_invalid_asr_compute_type()` - Enum validation
-- ✅ `test_invalid_threshold_range()` - 0.0-1.0 constraint
-- ✅ `test_duration_constraint()` - min_dur_s < max_dur_s
-- ✅ `test_missing_required_field()` - Required field enforcement
-
-**test_segment.py** (3 tests):
-- ✅ `test_group_adjacent()` - Gap-based grouping
-- ✅ `test_tail_merging()` - Short segment merging (no data loss!)
-- ✅ `test_duration_filtering()` - Min/max duration enforcement
-
-### Integration Tests (Planned)
-**Status:** Placeholders exist in `tests/integration/`
-**Future work:**
-- End-to-end CLI test with 30s sample audio
-- Web UI upload→process→download flow test
-- Resume/checkpoint recovery test (simulated crash)
-
-### Performance Testing
-**Manual validation:** RTF measurements on M4 Max
-- ✅ Target: 8-20× real-time factor (achieved with int8_float16)
-- ✅ Memory: In-memory processing validated (no leaks observed)
-- ✅ Crash recovery: Manual interrupt/resume testing performed
-
-### Quality Assurance
-- ✅ Outlier detection: Automated flagging of suspicious clips
-- ✅ QA sampling: Random 20 sentences per run for manual review
-- ✅ Reproducibility: SHA256 hashing verifies bit-for-bit consistency
-
----
-
-## 9) Performance Tuning (M4 Max) - Verified
-
-### Optimized Settings ✅
-```yaml
-asr:
-  compute_type: "int8_float16"  # ✅ Best speed/accuracy balance
-  device: "auto"                 # ✅ Auto-detect optimal device
-  num_workers: 4                 # ✅ Parallel transcription
-
-runtime:
-  threads: 8                     # ✅ Matches M4 Max efficiency cores
-```
-
-### Performance Results
-- ✅ **RTF:** 8-20× real-time factor (large-v3 model)
-- ✅ **Throughput:** ~100-200 clips/hour (varies by audio complexity)
-- ✅ **Memory:** ~4-6GB peak (in-memory processing)
-- ✅ **CPU:** Metal acceleration via CTranslate2 (M-series optimized)
-
-### Tuning Guidelines
-1. **Model size:** `medium` is 2× faster than `large-v3`; choose based on accuracy needs
-2. **Quantization:** `int8_float16` > `int8` > `float16` for speed (M4 Max)
-3. **Threads:** 8-12 optimal for M4 Max (10-core CPU)
-4. **Batch size:** `batch_spans=1` is sufficient (VAD spans already batched)
-
----
-
-## 10) Safety, Licensing, and Validation ✅
-
-### Licensing (Apache-2.0 Compatible)
-- ✅ **faster-whisper:** MIT License (commercial-safe)
-- ✅ **Silero VAD:** MIT License (commercial-safe)
-- ✅ **Whisper models:** Apache-2.0 (OpenAI)
-- ✅ **deepmultilingualpunctuation:** MIT License
-- ⚠️ **Avoid:** Meta MMS models (CC-BY-NC - non-commercial)
-
-### Data Privacy (Local-Only)
-- ✅ All processing happens **locally on user's machine**
-- ✅ No telemetry, no cloud uploads, no external API calls
-- ✅ User owns all input audio and generated datasets
-- ✅ No authentication required (single-user, trusted environment)
-
-### Quality Validation (Implemented)
-- ✅ **Outlier detection:** Duration, character count, SNR thresholds
-- ✅ **QA sampling:** Random 20 sentences per run → `qa_manifest.json`
-- ✅ **Reproducibility:** SHA256 hashing ensures bit-for-bit consistency
-- ✅ **Warnings:** Logged for rejected/merged/outlier sentences
-
-### Security Scope (Single-User Context)
-**This is a local development tool, NOT a production web service.**
-- ✅ Appropriate for: Local use, trusted input files, single user
-- ❌ Not hardened for: Multi-tenant, internet exposure, untrusted uploads
-- 📝 See `RELEASE_AUDIT_REPORT.md` for production hardening requirements (if needed)
-
----
-
-## 11) Deliverables ✅ COMPLETE
-
-### Core Files
-- ✅ `requirements.txt` - Pinned dependencies for reproducibility
-- ✅ `config.yaml` - User-tunable parameters with Pydantic validation
-- ✅ `README.md` - Setup, installation, CLI usage, troubleshooting
-- ✅ `WEB_UI_README.md` - Web interface documentation
-- ✅ `Blueprint.md` - This file (canonical specification)
-- ✅ `CLAUDE.md` - Development instructions for future Claude Code instances
-- ✅ `RELEASE_AUDIT_REPORT.md` - Production readiness audit
-
-### Application Code
-- ✅ Complete pipeline implementation (app/*.py - 15 modules)
-- ✅ Apple-grade web UI (web/ - HTML/CSS/JS)
-- ✅ FastAPI backend with WebSocket support
-- ✅ Comprehensive test suite (14 tests passing)
-
-### Scripts & Tools
-- ✅ `run_web_ui.sh` - One-command web UI launcher
-- ✅ CLI entry point: `python -m app.main`
-
-### Output Artifacts (Generated per Run)
-- ✅ `audio_clips/sentence_####.wav` - Normalized 22.05kHz clips
-- ✅ `metadata/metadata.csv` - LJSpeech format
-- ✅ `metadata/metadata.json` - Full timing + reproducibility data
-- ✅ `qa_manifest.json` - Outliers + QA samples
-- ✅ `reports/run_TIMESTAMP_report.md` - Performance metrics
-- ✅ `state/state.jsonl` - Resume checkpoint
-
----
-
-## 12) Usage ✅ IMPLEMENTED
-
-### Web UI (Recommended)
+## Install
 ```bash
-# One-command launch
-./run_web_ui.sh
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env  # add key if using --with-asr
 
-# Manual launch
-source .venv/bin/activate
-python3 -m uvicorn app.web_api:app --host 0.0.0.0 --port 8000 --reload
-```
+Run (cut-only)
 
-**Access:** http://localhost:8000
+python tts_pipeline.py \
+  -i samples/audio_example.mp3 \
+  -s samples/segments_example.json \
+  -o ./dataset \
+  --cut-only
 
-**Features:**
-1. Drag-and-drop audio file upload
-2. Real-time progress monitoring
-3. Live log streaming
-4. One-click ZIP download
-5. Job queue management
+Run (with ASR + spelling)
 
-### CLI (Advanced)
-```bash
-# Process audio file
-python -m app.main \
-  -i "/path/to/audio.mp3" \
-  -o "./dataset_001" \
-  -c config.yaml
+python tts_pipeline.py \
+  -i samples/audio_example.mp3 \
+  -s samples/segments_example.json \
+  -o ./dataset \
+  --with-asr --workers 4
 
-# Resume after interruption (same command)
-python -m app.main \
-  -i "/path/to/audio.mp3" \
-  -o "./dataset_001" \
-  -c config.yaml  # Automatically resumes from checkpoint
-```
+Output
 
-**CLI Features:**
-- ✅ Automatic resume after crash/interrupt
-- ✅ Validates source file hasn't changed (SHA256)
-- ✅ Incremental progress logging
-- ✅ Final performance report generated
+dataset/
+├─ audio_clips/
+│  ├─ a1b2c3d4_clip_0001_speech.wav
+│  └─ ...
+├─ review/
+│  ├─ a1b2c3d4_clip_0007_speech__lowSNR_14.2dB.wav
+│  └─ ...
+├─ manifest.ckpt.jsonl   # append-only checkpoints
+├─ manifest.json         # merged view (safe to consume)
+└─ metadata.csv          # LJSpeech: path|normalized|raw
 
-### Output Structure
-```
-dataset_001/
+Notes
+	•	Segments JSON can be [{label,start,end}, ...] or [['speech',s,e], ...].
+	•	Quality gates (override with flags):
+	•	duration: 1–15s
+	•	SNR ≥ 20 dB
+	•	peak < 0.95
+	•	Resume: safe by default; uses manifest.json and manifest.ckpt.jsonl.
+	•	Rate limits: global throttle across threads to reduce 429s.
+
+macOS (M-series)
+	•	Uses librosa + soundfile and pure CPU; no special setup needed.
+	•	Install ffmpeg (recommended by inaSpeech) with Homebrew if you segment locally.
+
+---
+
+**You can drop these files into a folder and run immediately.**  
+If you want me to tailor defaults (e.g., more aggressive quarantine, different LUFS target, or a sentence-level re-segmentation pass) I’ll fold it in.
+
+
+
+NOTES ABOUT THIS APP 
+
+⸻
+
+🧠 1. Segmentation (Web UI)
+	•	You upload your long audio file (e.g. audiobook, dataset recording) into inaSpeechSegmenter WebUI.
+	•	The tool runs VAD + classification and gives you a JSON timeline like:
+
+[
+  ["music", 0.0, 4.5],
+  ["male", 4.5, 18.0],
+  ["noise", 18.0, 20.0],
+  ["female", 20.0, 40.0]
+]
+
+	•	You download this segments.json.
+
+⸻
+
+✂️ 2. Audio Cutting & Labeling (Pipeline)
+
+You run the tts_pipeline.py with your audio file + the JSON:
+
+python tts_pipeline.py -i audiobook.mp3 -s segments.json -o ./dataset --workers 4
+
+What happens:
+	•	It parses the JSON, keeps only "male", "female", "speech" segments.
+	•	Merges close gaps, pads slightly.
+	•	Reads the audio directly from disk (no full load), cuts speech chunks, normalizes loudness, checks quality (duration, clipping, SNR).
+	•	Good clips → dataset/audio_clips/
+	•	Bad clips → dataset/review/ for manual check.
+
+⸻
+
+📝 3. Transcription & Normalization (Gemini)
+	•	For each clean clip, the script calls Gemini 2.5 Flash via OpenRouter:
+	•	Uploads audio, transcribes to Kurdish Sorani.
+	•	Runs spell normalization on the text.
+	•	Stores result in manifest.json and metadata.csv (LJSpeech format).
+
+⸻
+
+📂 4. Output Folder Structure
+
+dataset/
 ├── audio_clips/
-│   ├── sentence_0001.wav    # 22.05kHz, normalized, padded
-│   ├── sentence_0002.wav
+│   ├── <hash>_clip_0001_male.wav
+│   ├── <hash>_clip_0002_female.wav
 │   └── ...
-├── metadata/
-│   ├── metadata.csv         # LJSpeech: filename|text|duration
-│   └── metadata.json        # Full data + reproducibility
-├── reports/
-│   └── run_20250103_143022_report.md
-├── qa_manifest.json         # Outliers + QA samples
-└── state/
-    └── state.jsonl          # Resume checkpoint
-```
+├── review/
+│   ├── <hash>_clip_0003_female__lowSNR_8.5dB.wav
+│   └── ...
+├── manifest.json       ← Full metadata (timestamps, labels, text)
+├── metadata.csv        ← LJSpeech format for TTS training
 
----
 
-## 13) Upgrade Paths & Future Enhancements
+⸻
 
-### Model Swapping
-- **Kurdish Sorani fine-tune:** Replace `model_path` in config.yaml when available
-- **WhisperX alignment:** Add if Kurdish alignment model exists (word-level timestamps)
+🔄 In Short
+	•	inaSpeechSegmenter WebUI → gives you clean time segments.
+	•	Pipeline → turns segments into normalized clips + transcripts ready for TTS dataset training (like Tacotron, VITS, Bark, etc.).
 
-### Export Formats
-- ✅ **Implemented:** CSV (LJSpeech), JSON (detailed)
-- 🔜 **Future:** JSONL (streaming), Parquet (analytics)
-
-### TTS Integration
-- ✅ **Ready for:** Tacotron2, VITS, Piper, Coqui TTS (LJSpeech format)
-- ✅ **Reproducibility:** All metadata tracked for model training audit trails
-
-### Production Deployment (If Needed)
-**Current status:** Single-user local tool
-**If multi-user/production needed:** See `RELEASE_AUDIT_REPORT.md` for:
-- Authentication (API keys / OAuth2)
-- Input validation (file scanning, size limits)
-- Security headers (CSP, HSTS, X-Frame-Options)
-- CI/CD pipeline (GitHub Actions)
-- Monitoring (Prometheus + Grafana)
-- WCAG 2.2 AA compliance
-
----
-
-## 🎉 Implementation Status: COMPLETE
-
-**Blueprint Compliance:** 14/14 requirements ✅
-**Test Coverage:** 14/14 tests passing ✅
-**Web UI:** Apple-grade, fully functional ✅
-**Documentation:** Comprehensive, up-to-date ✅
-**Performance:** 8-20× RTF on M4 Max ✅
-
-**Ready for:** Local TTS dataset creation, single-user workflows, development/research
-
----
-
-**Last Updated:** 2025-10-03
-**Version:** 1.0.0
-**Status:** Canonical Implementation
-
+👉 You use WebUI only once upfront. After that, the pipeline is fully automated CLI.

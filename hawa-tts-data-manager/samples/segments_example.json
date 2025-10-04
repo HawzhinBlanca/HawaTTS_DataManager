@@ -1,0 +1,5 @@
+[
+  {"label": "noEnergy", "start": 0.0, "end": 0.78},
+  {"label": "male", "start": 0.78, "end": 3.68},
+  {"label": "noEnergy", "start": 3.68, "end": 6.87}
+]
